@@ -18,6 +18,7 @@ import { ThreadMutationService } from "./services/ThreadMutationService";
 import { FloorThreadView, VIEW_TYPE_THREAD } from "./view/FloorThreadView";
 import { FavoritesIndex } from "./services/FavoritesIndex";
 import { installNativeOutlineEnhancement } from "./view/NativeOutlineEnhancement";
+import { installOpenTabSettingsCompatibility } from "./view/OpenTabSettingsCompatibility";
 import { FavoritesSidebarView, VIEW_TYPE_FAVORITES } from "./view/FavoritesSidebarView";
 import {
   hasSourceNavigationState,
@@ -142,6 +143,7 @@ export default class FloorNotesPlugin extends Plugin {
       VIEW_TYPE_FAVORITES,
       (leaf: WorkspaceLeaf) => new FavoritesSidebarView(leaf, this.favoritesIndex, this.settings)
     );
+    installOpenTabSettingsCompatibility(this);
 
     // 4. Hook mutation updates to reload views
     installNativeOutlineEnhancement(this.app, this);
@@ -331,8 +333,18 @@ export default class FloorNotesPlugin extends Plugin {
 
       if (isSameFile && this.view instanceof FloorThreadView) {
         if (recordId) {
+          if (state.active) {
+            plugin.app.workspace.setActiveLeaf(this, { focus: true });
+          }
           await this.view.requestGeneration(recordId);
           return;
+        }
+        if (!hasSourceNavigation) {
+          return originalSetViewState.apply(this, [{
+            ...state,
+            type: VIEW_TYPE_THREAD,
+            state: this.view.getState()
+          }, eState]);
         }
         return originalSetViewState.apply(this, [state, eState]);
       }

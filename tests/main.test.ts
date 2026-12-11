@@ -87,6 +87,7 @@ const createAppMock = (options?: {
         leaves.forEach(callback);
       }),
       getMostRecentLeaf: vi.fn(() => options?.mostRecentLeaf ?? null),
+      setActiveLeaf: vi.fn(),
       getActiveViewOfType: vi.fn((viewType: unknown) => viewType === FloorThreadView
         ? options?.activeFloorView ?? null
         : null),
@@ -110,6 +111,36 @@ describe("FloorNotesPlugin vault lifecycle and routing", () => {
     for (const plugin of plugins.splice(0)) {
       plugin.unload();
     }
+  });
+
+  it("registers the deferred floor view type when Open Tab Settings becomes available", async () => {
+    const { app } = createAppMock();
+    let openTabSettings: { pluginDefaultViewTypes: unknown } | null = null;
+    let pluginsChanged: (() => void) | undefined;
+    const manager = {
+      getPlugin: vi.fn(() => openTabSettings),
+      on: vi.fn((_event: string, callback: () => void) => { pluginsChanged = callback; })
+    };
+    Object.assign(app, { plugins: manager });
+    const plugin = new FloorNotesPlugin(app as never, {} as never);
+    plugins.push(plugin);
+    await plugin.onload();
+
+    const firstTypes = new Set(["kanban"]);
+    openTabSettings = { pluginDefaultViewTypes: firstTypes };
+    pluginsChanged?.();
+    expect(manager.getPlugin).toHaveBeenCalledWith("open-tab-settings");
+    expect(firstTypes).toEqual(new Set(["kanban", VIEW_TYPE_THREAD]));
+
+    const replacementTypes = new Set(["excalidraw"]);
+    openTabSettings = { pluginDefaultViewTypes: replacementTypes };
+    pluginsChanged?.();
+    expect(firstTypes).toEqual(new Set(["kanban"]));
+    expect(replacementTypes).toEqual(new Set(["excalidraw", VIEW_TYPE_THREAD]));
+
+    plugin.unload();
+    pluginsChanged?.();
+    expect(replacementTypes).toEqual(new Set(["excalidraw"]));
   });
 
   it("keeps identity, layout, and matching views synchronized after rename, modify, and delete", async () => {
@@ -257,12 +288,42 @@ describe("FloorNotesPlugin vault lifecycle and routing", () => {
     await plugin.onload();
 
     await leaf.setViewState(
-      { type: "markdown", state: { file: file.path } },
+      { type: "markdown", active: true, state: { file: file.path } },
       { line: secondFloorLine }
     );
 
+    expect(app.workspace.setActiveLeaf).toHaveBeenCalledWith(leaf, { focus: true });
     expect(requestGeneration).toHaveBeenCalledWith("floor-20260729-120100-ccccdddd");
     expect(leaf.setViewStateCalls).toHaveLength(0);
+  });
+
+  it("preserves the current floor view state when reopening the same file", async () => {
+    const file = makeFile("thread.md");
+    const leaf = new (obsidian.WorkspaceLeaf as any)();
+    const view = Object.create(FloorThreadView.prototype) as FloorThreadView;
+    const floorState = { file: file.path, floorNotesPosition: makeViewPosition("floor-20260729-120100-ccccdddd") };
+    Object.assign(view, { file, getState: () => floorState });
+    leaf.view = view;
+    const { app } = createAppMock({
+      mostRecentLeaf: leaf,
+      fileCache: (candidate) => candidate === file ? { frontmatter: { "floor-notes": 1 } } : null,
+      cachedRead: async () => searchableThreadDoc
+    });
+    app.vault.getAbstractFileByPath.mockImplementation((path: string) => path === file.path ? file : null);
+    const plugin = new FloorNotesPlugin(app as never, {} as never);
+    plugins.push(plugin);
+    await plugin.onload();
+
+    await leaf.setViewState({ type: "markdown", active: true, state: { file: file.path } });
+    expect(leaf.setViewStateCalls[0]?.state).toEqual({ type: VIEW_TYPE_THREAD, active: true, state: floorState });
+
+    const markdownState = { type: "markdown", state: { file: file.path, bypassThreadView: true } };
+    await leaf.setViewState(markdownState);
+    expect(leaf.setViewStateCalls[1]?.state).toBe(markdownState);
+
+    const sourceState = { type: "markdown", state: { file: file.path } };
+    await leaf.setViewState(sourceState, { line: 1 });
+    expect(leaf.setViewStateCalls[2]).toEqual({ state: sourceState, eState: { line: 1 } });
   });
 
   it("does not let an older cached-read probe replace a newer leaf route", async () => {
